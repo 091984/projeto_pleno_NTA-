@@ -8,7 +8,10 @@ from pyspark.sql.window import Window
 
 # COMMAND ----------
 
-CATALOGO = "workspace"
+try:
+    CATALOGO = dbutils.widgets.get("catalog") or "workspace"
+except Exception:
+    CATALOGO = "workspace"
 SILVER_TABLE = f"{CATALOGO}.silver.fipe_preco"
 GOLD_TABLE = f"{CATALOGO}.gold.fipe_preco_atual"
 

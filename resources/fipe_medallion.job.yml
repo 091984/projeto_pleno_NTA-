@@ -1,0 +1,36 @@
+resources:
+  jobs:
+    fipe_medallion_job:
+      name: "[${bundle.target}] FIPE Medallion Pipeline"
+      description: "Pipeline Medallion FIPE (bronze -> silver -> gold) gerenciado via DABs em serverless"
+      performance_target: STANDARD
+      max_concurrent_runs: 1
+      tags:
+        aidevkit_project: ai-dev-kit
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+      tasks:
+        - task_key: bronze_ingest
+          description: "Ingestao API FIPE para volume landing e tabela ${var.catalog}.bronze.fipe_preco"
+          notebook_task:
+            notebook_path: ../fipe_medallion/bronze/01_ingest_fipe_bronze.py
+            source: WORKSPACE
+
+        - task_key: silver_transform
+          description: "Limpeza, tipagem e deduplicacao para ${var.catalog}.silver.fipe_preco"
+          depends_on:
+            - task_key: bronze_ingest
+          run_if: ALL_SUCCESS
+          notebook_task:
+            notebook_path: ../fipe_medallion/silver/02_transform_fipe_silver.py
+            source: WORKSPACE
+
+        - task_key: gold_transform
+          description: "Consolidacao do preco mais recente para ${var.catalog}.gold.fipe_preco_atual"
+          depends_on:
+            - task_key: silver_transform
+          run_if: ALL_SUCCESS
+          notebook_task:
+            notebook_path: ../fipe_medallion/gold/03_transform_fipe_gold.py
+            source: WORKSPACE

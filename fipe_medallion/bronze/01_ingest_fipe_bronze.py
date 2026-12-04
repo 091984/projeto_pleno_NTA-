@@ -14,7 +14,10 @@ from pyspark.sql.types import BooleanType, StringType, StructField, StructType
 
 # COMMAND ----------
 
-CATALOGO = "workspace"
+try:
+    CATALOGO = dbutils.widgets.get("catalog") or "workspace"
+except Exception:
+    CATALOGO = "workspace"
 API_BASE_URL = "https://fipe.api.br/api/v2"
 
 CONFIG_TABLE = f"{CATALOGO}.bronze.fipe_veiculos_config"

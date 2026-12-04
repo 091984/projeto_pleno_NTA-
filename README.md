@@ -36,11 +36,14 @@ Projeto Pleno/
 ├── fipe_medallion_databricks.py                # Versão original monolítica (referência)
 └── fipe_medallion/
     ├── bronze/
-    │   └── 01_ingest_fipe_bronze.py            # Ingestão da API FIPE + Auto Loader
+    │   ├── 01_ingest_fipe_bronze.py            # Ingestão da API FIPE + Auto Loader
+    │   └── 01_query_fipe_bronze.sql            # Consultas SQL de inspeção e auditoria (Bronze)
     ├── silver/
-    │   └── 02_transform_fipe_silver.py         # Limpeza, tipagem e deduplicação
+    │   ├── 02_transform_fipe_silver.py         # Limpeza, tipagem e deduplicação
+    │   └── 02_query_fipe_silver.sql            # Consultas SQL de qualidade e validação (Silver)
     └── gold/
-        └── 03_transform_fipe_gold.py           # Consolidação analítica (preço atual)
+        ├── 03_transform_fipe_gold.py           # Consolidação analítica (preço atual)
+        └── 04_query_fipe_gold.sql              # Consultas SQL analíticas (Gold)
 ```
 
 ### Unity Catalog (`workspace`)
