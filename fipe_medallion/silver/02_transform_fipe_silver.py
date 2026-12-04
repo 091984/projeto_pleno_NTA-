@@ -19,26 +19,30 @@ spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.silver")
 
 # COMMAND ----------
 
-preco_brl = F.regexp_replace(
-    F.regexp_replace(F.col("price"), r"[^0-9,]", ""),
-    ",",
-    ".",
-).cast("decimal(18,2)")
+preco_brl = F.expr(
+    "try_cast(regexp_replace(regexp_replace(price, '[^0-9,]', ''), ',', '.') AS DECIMAL(18,2))"
+)
 
 silver_df = (
     spark.table(BRONZE_TABLE)
     .select(
-        F.col("vehicleType").cast("int").alias("vehicle_type"),
+        F.expr("try_cast(vehicleType AS INT)").alias("vehicle_type"),
         F.col("codeFipe").alias("code_fipe"),
         F.col("brand").alias("brand"),
         F.col("model").alias("model"),
-        F.col("modelYear").cast("int").alias("model_year"),
+        F.expr("try_cast(modelYear AS INT)").alias("model_year"),
         F.col("fuel").alias("fuel"),
         F.col("fuelAcronym").alias("fuel_acronym"),
         preco_brl.alias("price_brl"),
         F.col("referenceMonth").alias("reference_month"),
         F.col("_ingested_at"),
         F.col("_source_file"),
+    )
+    .filter(
+        F.col("code_fipe").isNotNull()
+        & F.col("model_year").isNotNull()
+        & F.col("price_brl").isNotNull()
+        & (F.col("price_brl") > 0)
     )
     .withColumn(
         "_row_number",

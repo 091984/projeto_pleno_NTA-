@@ -81,8 +81,12 @@ BASE_BACKOFF_SECONDS = 2.0
 REQUEST_DELAY_SECONDS = 0.25
 
 
-def consultar_fipe_com_retry(session: requests.Session, url: str) -> dict:
-    """Consulta a API FIPE respeitando throttle, rate limit e retry com backoff exponencial."""
+def consultar_fipe_com_retry(session: requests.Session, url: str) -> tuple[dict, bool]:
+    """Consulta a API FIPE respeitando throttle, rate limit e retry com backoff exponencial.
+
+    Retorna (payload, limite_diario_esgotado) para preservar o ultimo payload 200 OK
+    antes de interromper novas chamadas no mesmo dia.
+    """
     ultimo_erro = None
     for tentativa in range(1, MAX_RETRIES + 1):
         try:
@@ -107,12 +111,20 @@ def consultar_fipe_com_retry(session: requests.Session, url: str) -> dict:
             response.raise_for_status()
             payload = response.json()
 
-            if throttle_rem is not None and int(throttle_rem) <= 2:
+            limite_diario_esgotado = (
+                ratelimit_rem is not None
+                and ratelimit_rem.lstrip("-").isdigit()
+                and int(ratelimit_rem) <= 0
+            )
+            if (
+                not limite_diario_esgotado
+                and throttle_rem is not None
+                and throttle_rem.lstrip("-").isdigit()
+                and int(throttle_rem) <= 2
+            ):
                 time.sleep(5.0)
-            elif ratelimit_rem is not None and int(ratelimit_rem) <= 0:
-                raise RuntimeError("Limite diario da API FIPE atingido (x-ratelimit-remaining=0).")
 
-            return payload
+            return payload, limite_diario_esgotado
 
         except requests.RequestException as exc:
             ultimo_erro = str(exc)
@@ -126,7 +138,7 @@ def consultar_fipe_com_retry(session: requests.Session, url: str) -> dict:
 
 alvos = (
     spark.table(CONFIG_TABLE)
-    .filter(F.col("ativo") == True)
+    .filter(F.col("ativo"))
     .select("vehicle_type", "brand_id", "model_id", "year_id", "descricao")
     .collect()
 )
@@ -136,6 +148,7 @@ if not alvos:
 
 payloads = []
 erros = []
+limite_diario_atingido = False
 
 with requests.Session() as session:
     session.headers.update({"Accept": "application/json"})
@@ -145,7 +158,11 @@ with requests.Session() as session:
             f"/models/{alvo.model_id}/years/{alvo.year_id}"
         )
         try:
-            payloads.append(consultar_fipe_com_retry(session, url))
+            payload, limite_diario_esgotado = consultar_fipe_com_retry(session, url)
+            payloads.append(payload)
+            if limite_diario_esgotado and idx < len(alvos) - 1:
+                limite_diario_atingido = True
+                break
         except Exception as exc:
             erros.append(
                 {
@@ -195,6 +212,7 @@ resumo = {
     "alvos_ativos": len(alvos),
     "ingeridos_com_sucesso": len(payloads),
     "falhas": len(erros),
+    "limite_diario_atingido": limite_diario_atingido,
     "arquivo_landing": batch_file,
     "erros": erros,
 }
