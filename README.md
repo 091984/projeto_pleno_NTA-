@@ -146,22 +146,60 @@ Camada de negócio pronta para consumo analítico (BI, dashboards AI/BI e consul
 
 ---
 
-## Orquestração (Lakeflow Job via DABs)
+## Orquestração (Lakeflow Job via Databricks Asset Bundles — DABs)
 
-- **Bundle:** `databricks.yml` + `resources/fipe_medallion.job.yml`
-- **Job (`target: dev`):** `[dev jonatasmachado] [dev] FIPE Medallion Pipeline` (`job_id: 655666672916142`)
-- **Compute:** Serverless (`performance_target: STANDARD`)
-- **DAG de execução:**
-  1. `bronze_ingest` → executa `bronze/01_ingest_fipe_bronze.py`
-  2. `silver_transform` (`depends_on: bronze_ingest`) → executa `silver/02_transform_fipe_silver.py`
-  3. `gold_transform` (`depends_on: silver_transform`) → executa `gold/03_transform_fipe_gold.py`
+O pipeline é empacotado e implantado de forma declarativa com **Databricks Asset Bundles (DABs)**, mantendo infraestrutura e código versionados juntos.
+
+### Configuração do Bundle (`databricks.yml`)
+
+- **Nome do bundle:** `fipe_medallion`
+- **Inclusão de recursos:** `resources/*.yml`
+- **Variável parametrizada:** `catalog` (default: `workspace`), repassada como parâmetro do job e lida nos notebooks via `dbutils.widgets.get("catalog")` (com fallback para `workspace`).
+
+| Target | Modo | Perfil CLI | Caminho no Workspace | Catálogo (`var.catalog`) |
+| --- | --- | --- | --- | --- |
+| `dev` *(padrão)* | `development` | `DEFAULT` | `/Workspace/Users/jonatasmachado@gmail.com/.bundle/fipe_medallion/dev` | `workspace` |
+| `prod` | `production` | `DEFAULT` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/fipe_medallion/prod` | `workspace` |
+
+### Definição do Job (`resources/fipe_medallion.job.yml`)
+
+- **Resource key:** `fipe_medallion_job`
+- **Nome implantado (`dev`):** `[dev jonatasmachado] [dev] FIPE Medallion Pipeline` (`job_id: 655666672916142`)
+- **Compute:** Serverless (`performance_target: STANDARD` — adequado a pipeline ETL batch sem SLA estrito de latência)
+- **Concorrência:** `max_concurrent_runs: 1`
+- **Parâmetro de Job:** `catalog: ${var.catalog}`
+- **Tags:** `aidevkit_project: ai-dev-kit`
+
+| Ordem | `task_key` | Dependência (`depends_on`) | Condição (`run_if`) | Notebook (`source: WORKSPACE`) |
+| ---: | --- | --- | --- | --- |
+| 1 | `bronze_ingest` | — | — | `../fipe_medallion/bronze/01_ingest_fipe_bronze.py` |
+| 2 | `silver_transform` | `bronze_ingest` | `ALL_SUCCESS` | `../fipe_medallion/silver/02_transform_fipe_silver.py` |
+| 3 | `gold_transform` | `silver_transform` | `ALL_SUCCESS` | `../fipe_medallion/gold/03_transform_fipe_gold.py` |
+
+### Comandos DABs (CLI)
 
 ```bash
-# Validar, implantar e executar via DABs
+# 1. Validar configuração em modo estrito (warnings viram erro)
 databricks bundle validate --strict -t dev --profile DEFAULT
+
+# 2. Implantar bundle (arquivos + job) no target dev
 databricks bundle deploy -t dev --profile DEFAULT
+
+# 3. Executar o job gerenciado pelo bundle
 databricks bundle run fipe_medallion_job -t dev --profile DEFAULT
+
+# 4. Consultar resumo e URLs dos recursos implantados
+databricks bundle summary -t dev --profile DEFAULT
+
+# 5. Exemplo: implantar/executar no target prod ou sobrescrever catálogo
+databricks bundle deploy -t prod --profile DEFAULT
+databricks bundle run fipe_medallion_job -t dev --var="catalog=workspace" --profile DEFAULT
+
+# 6. Remover recursos implantados pelo bundle no target (destrutivo)
+databricks bundle destroy -t dev --profile DEFAULT
 ```
+
+> **Agendamento complementar no Workspace:** além do job gerenciado pelo bundle, existe o job agendado `FIPE Medallion Monthly Refresh` (`job_id: 102291060657538`), configurado para rodar todo dia 3 às 12h (`America/Sao_Paulo`) sobre os notebooks sincronizados em `/Users/jonatasmachado@gmail.com/fipe_medallion/`.
 
 ---
 
