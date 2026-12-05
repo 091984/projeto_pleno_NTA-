@@ -1,4 +1,13 @@
 -- Databricks notebook source
+-- Variável de catálogo (ajuste conforme o ambiente: dev/prod)
+DECLARE OR REPLACE VARIABLE catalog_name STRING DEFAULT 'workspace';
+
+-- COMMAND ----------
+
+USE CATALOG IDENTIFIER(catalog_name);
+
+-- COMMAND ----------
+
 -- Tabela de controle: veículos configurados para consulta na API FIPE
 SELECT
   vehicle_type,
@@ -8,7 +17,7 @@ SELECT
   descricao,
   ativo,
   created_at
-FROM workspace.bronze.fipe_veiculos_config
+FROM bronze.fipe_veiculos_config
 ORDER BY ativo DESC, brand_id, model_id, year_id;
 
 -- COMMAND ----------
@@ -27,7 +36,7 @@ SELECT
   _rescued_data,
   _ingested_at,
   _source_file
-FROM workspace.bronze.fipe_preco
+FROM bronze.fipe_preco
 ORDER BY _ingested_at DESC, brand, model;
 
 -- COMMAND ----------
@@ -39,6 +48,6 @@ SELECT
   COUNT(DISTINCT codeFipe) AS modelos_distintos,
   SUM(CASE WHEN _rescued_data IS NOT NULL THEN 1 ELSE 0 END) AS registros_resgatados,
   MAX(_ingested_at) AS ingerido_em
-FROM workspace.bronze.fipe_preco
+FROM bronze.fipe_preco
 GROUP BY _source_file
 ORDER BY ingerido_em DESC;

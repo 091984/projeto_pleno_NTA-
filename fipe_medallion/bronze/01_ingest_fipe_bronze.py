@@ -14,11 +14,29 @@ from pyspark.sql.types import BooleanType, StringType, StructField, StructType
 
 # COMMAND ----------
 
-try:
-    CATALOGO = dbutils.widgets.get("catalog") or "workspace"
-except Exception:
-    CATALOGO = "workspace"
-API_BASE_URL = "https://fipe.api.br/api/v2"
+def get_param(widget_name: str, env_var: str, default: str = "") -> str:
+    """Resolve parametro via widget Databricks -> variavel de ambiente -> valor padrao."""
+    try:
+        valor = dbutils.widgets.get(widget_name)
+        if valor:
+            return valor
+    except Exception:
+        pass
+    return os.getenv(env_var, default) or default
+
+
+CATALOGO = get_param("catalog", "DATABRICKS_CATALOG", "workspace")
+VOLUME_NAME = get_param("volume_name", "FIPE_VOLUME_NAME", "fipe_files")
+API_BASE_URL = get_param("api_base_url", "FIPE_API_BASE_URL", "https://fipe.api.br/api/v2").rstrip("/")
+FIPE_SECRET_SCOPE = get_param("fipe_secret_scope", "FIPE_SECRET_SCOPE", "")
+FIPE_SECRET_KEY = get_param("fipe_secret_key", "FIPE_SECRET_KEY", "")
+
+FIPE_API_TOKEN = os.getenv("FIPE_API_TOKEN", "")
+if not FIPE_API_TOKEN and FIPE_SECRET_SCOPE and FIPE_SECRET_KEY:
+    try:
+        FIPE_API_TOKEN = dbutils.secrets.get(scope=FIPE_SECRET_SCOPE, key=FIPE_SECRET_KEY)
+    except Exception:
+        FIPE_API_TOKEN = ""
 
 CONFIG_TABLE = f"{CATALOGO}.bronze.fipe_veiculos_config"
 BRONZE_TABLE = f"{CATALOGO}.bronze.fipe_preco"
@@ -26,7 +44,7 @@ BRONZE_TABLE = f"{CATALOGO}.bronze.fipe_preco"
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.bronze")
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.silver")
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.gold")
-spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOGO}.bronze.fipe_files")
+spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOGO}.bronze.{VOLUME_NAME}")
 
 spark.sql(f"""
 CREATE TABLE IF NOT EXISTS {CONFIG_TABLE} (
@@ -40,7 +58,7 @@ CREATE TABLE IF NOT EXISTS {CONFIG_TABLE} (
 ) USING DELTA
 """)
 
-VOLUME_PATH = f"/Volumes/{CATALOGO}/bronze/fipe_files"
+VOLUME_PATH = f"/Volumes/{CATALOGO}/bronze/{VOLUME_NAME}"
 LANDING_PATH = f"{VOLUME_PATH}/landing"
 SCHEMA_PATH = f"{VOLUME_PATH}/schemas/bronze"
 CHECKPOINT_PATH = f"{VOLUME_PATH}/checkpoints/bronze"
@@ -151,7 +169,10 @@ erros = []
 limite_diario_atingido = False
 
 with requests.Session() as session:
-    session.headers.update({"Accept": "application/json"})
+    headers = {"Accept": "application/json"}
+    if FIPE_API_TOKEN:
+        headers["X-Subscription-Token"] = FIPE_API_TOKEN
+    session.headers.update(headers)
     for idx, alvo in enumerate(alvos):
         url = (
             f"{API_BASE_URL}/{alvo.vehicle_type}/brands/{alvo.brand_id}"

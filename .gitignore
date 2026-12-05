@@ -1,5 +1,14 @@
-# Databricks Asset Bundles local state & overrides
+# Databricks Asset Bundles local state, credentials & overrides
 .databricks/
+.databrickscfg
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
 
 # IDE / Editor
 .vscode/

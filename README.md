@@ -25,10 +25,12 @@ flowchart LR
 ## Estrutura do Projeto
 
 ### Repositório Local e Databricks Workspace
-No Databricks Workspace, os notebooks ficam em `/Users/jonatasmachado@gmail.com/fipe_medallion/`:
+No Databricks Workspace, os notebooks ficam em `/Users/${workspace.current_user.userName}/fipe_medallion/`:
 
 ```text
 Projeto Pleno/
+├── .env.example                                # Template de variáveis de ambiente (sem segredos)
+├── .gitignore
 ├── README.md
 ├── databricks.yml                              # Configuração principal do bundle (DABs)
 ├── resources/
@@ -157,20 +159,24 @@ O pipeline é empacotado e implantado de forma declarativa com **Databricks Asse
 
 - **Nome do bundle:** `fipe_medallion`
 - **Inclusão de recursos:** `resources/*.yml`
-- **Variável parametrizada:** `catalog` (default: `workspace`), repassada como parâmetro do job e lida nos notebooks via `dbutils.widgets.get("catalog")` (com fallback para `workspace`).
+- **Variáveis parametrizadas:**
+  - `catalog` (default: `workspace`) — catálogo Unity Catalog lido via `dbutils.widgets.get("catalog")` / `DATABRICKS_CATALOG`
+  - `volume_name` (default: `fipe_files`) — nome do Volume na camada Bronze
+  - `api_base_url` (default: `https://fipe.api.br/api/v2`) — URL base da API FIPE
+  - `fipe_secret_scope` / `fipe_secret_key` (opcionais) — Databricks Secret Scope/Key para `X-Subscription-Token`
 
 | Target | Modo | Perfil CLI | Caminho no Workspace | Catálogo (`var.catalog`) |
 | --- | --- | --- | --- | --- |
-| `dev` *(padrão)* | `development` | `DEFAULT` | `/Workspace/Users/jonatasmachado@gmail.com/.bundle/fipe_medallion/dev` | `workspace` |
-| `prod` | `production` | `DEFAULT` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/fipe_medallion/prod` | `workspace` |
+| `dev` *(padrão)* | `development` | `--profile` / `DATABRICKS_CONFIG_PROFILE` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/dev` | `workspace` |
+| `prod` | `production` | `--profile` / `DATABRICKS_CONFIG_PROFILE` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod` | `workspace` |
 
 ### Definição do Job (`resources/fipe_medallion.job.yml`)
 
 - **Resource key:** `fipe_medallion_job`
-- **Nome implantado (`dev`):** `[dev jonatasmachado] [dev] FIPE Medallion Pipeline` (`job_id: 655666672916142`)
+- **Nome implantado (`dev`):** `[dev ${workspace.current_user.short_name}] [dev] FIPE Medallion Pipeline`
 - **Compute:** Serverless (`performance_target: STANDARD` — adequado a pipeline ETL batch sem SLA estrito de latência)
 - **Concorrência:** `max_concurrent_runs: 1`
-- **Parâmetro de Job:** `catalog: ${var.catalog}`
+- **Parâmetros de Job:** `catalog`, `volume_name`, `api_base_url`, `fipe_secret_scope`, `fipe_secret_key`
 - **Tags:** `aidevkit_project: ai-dev-kit`
 
 | Ordem | `task_key` | Dependência (`depends_on`) | Condição (`run_if`) | Notebook (`source: WORKSPACE`) |
@@ -182,27 +188,34 @@ O pipeline é empacotado e implantado de forma declarativa com **Databricks Asse
 ### Comandos DABs (CLI)
 
 ```bash
+# Defina o perfil via variável de ambiente (ou passe --profile <SEU_PROFILE>)
+export DATABRICKS_CONFIG_PROFILE=<SEU_PROFILE>
+
 # 1. Validar configuração em modo estrito (warnings viram erro)
-databricks bundle validate --strict -t dev --profile DEFAULT
+databricks bundle validate --strict -t dev
 
 # 2. Implantar bundle (arquivos + job) no target dev
-databricks bundle deploy -t dev --profile DEFAULT
+databricks bundle deploy -t dev
 
 # 3. Executar o job gerenciado pelo bundle
-databricks bundle run fipe_medallion_job -t dev --profile DEFAULT
+databricks bundle run fipe_medallion_job -t dev
 
 # 4. Consultar resumo e URLs dos recursos implantados
-databricks bundle summary -t dev --profile DEFAULT
+databricks bundle summary -t dev
 
-# 5. Exemplo: implantar/executar no target prod ou sobrescrever catálogo
-databricks bundle deploy -t prod --profile DEFAULT
-databricks bundle run fipe_medallion_job -t dev --var="catalog=workspace" --profile DEFAULT
+# 5. Exemplo: implantar/executar no target prod ou sobrescrever variáveis
+databricks bundle deploy -t prod
+databricks bundle run fipe_medallion_job -t dev --var="catalog=workspace"
 
 # 6. Remover recursos implantados pelo bundle no target (destrutivo)
-databricks bundle destroy -t dev --profile DEFAULT
+databricks bundle destroy -t dev
 ```
 
-> **Agendamento complementar no Workspace:** além do job gerenciado pelo bundle, existe o job agendado `FIPE Medallion Monthly Refresh` (`job_id: 102291060657538`), configurado para rodar todo dia 3 às 12h (`America/Sao_Paulo`) sobre os notebooks sincronizados em `/Users/jonatasmachado@gmail.com/fipe_medallion/`.
+### Segurança, Variáveis de Ambiente e Secrets
+
+- Nenhum e-mail pessoal, `job_id`, URL de workspace, token ou segredo é versionado no repositório.
+- Utilize `.env.example` como modelo para variáveis locais (o arquivo `.env` e `.databrickscfg` estão protegidos no `.gitignore`).
+- Para usar um token autenticado na API FIPE (`X-Subscription-Token`), armazene-o em um **Databricks Secret Scope** e passe `--var="fipe_secret_scope=<SCOPE>" --var="fipe_secret_key=<KEY>"` (ou defina `FIPE_API_TOKEN` via variável de ambiente).
 
 ---
 

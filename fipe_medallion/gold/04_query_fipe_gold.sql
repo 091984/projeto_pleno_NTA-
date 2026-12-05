@@ -1,4 +1,13 @@
 -- Databricks notebook source
+-- Variável de catálogo (ajuste conforme o ambiente: dev/prod)
+DECLARE OR REPLACE VARIABLE catalog_name STRING DEFAULT 'workspace';
+
+-- COMMAND ----------
+
+USE CATALOG IDENTIFIER(catalog_name);
+
+-- COMMAND ----------
+
 -- Consulta analítica da camada Gold: preço FIPE mais recente por veículo
 SELECT
   code_fipe,
@@ -10,7 +19,7 @@ SELECT
   price_brl,
   reference_month,
   updated_at
-FROM workspace.gold.fipe_preco_atual
+FROM gold.fipe_preco_atual
 ORDER BY price_brl DESC;
 
 -- COMMAND ----------
@@ -23,6 +32,6 @@ SELECT
   ROUND(AVG(price_brl), 2) AS preco_medio_brl,
   MAX(price_brl) AS maior_preco_brl,
   MAX(updated_at) AS ultima_atualizacao
-FROM workspace.gold.fipe_preco_atual
+FROM gold.fipe_preco_atual
 GROUP BY brand
 ORDER BY preco_medio_brl DESC;

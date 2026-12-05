@@ -10,6 +10,14 @@ resources:
       parameters:
         - name: catalog
           default: ${var.catalog}
+        - name: volume_name
+          default: ${var.volume_name}
+        - name: api_base_url
+          default: ${var.api_base_url}
+        - name: fipe_secret_scope
+          default: ${var.fipe_secret_scope}
+        - name: fipe_secret_key
+          default: ${var.fipe_secret_key}
       tasks:
         - task_key: bronze_ingest
           description: "Ingestao API FIPE para volume landing e tabela ${var.catalog}.bronze.fipe_preco"

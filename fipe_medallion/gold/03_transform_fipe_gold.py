@@ -3,15 +3,26 @@
 # [tool.databricks.environment]
 # environment_version = "6"
 # ///
+import os
+
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
 # COMMAND ----------
 
-try:
-    CATALOGO = dbutils.widgets.get("catalog") or "workspace"
-except Exception:
-    CATALOGO = "workspace"
+
+def get_param(widget_name: str, env_var: str, default: str = "") -> str:
+    """Resolve parametro via widget Databricks -> variavel de ambiente -> valor padrao."""
+    try:
+        valor = dbutils.widgets.get(widget_name)
+        if valor:
+            return valor
+    except Exception:
+        pass
+    return os.getenv(env_var, default) or default
+
+
+CATALOGO = get_param("catalog", "DATABRICKS_CATALOG", "workspace")
 SILVER_TABLE = f"{CATALOGO}.silver.fipe_preco"
 GOLD_TABLE = f"{CATALOGO}.gold.fipe_preco_atual"
 

@@ -8,20 +8,29 @@ variables:
   catalog:
     description: Catalogo Unity Catalog usado pelas camadas Bronze, Silver e Gold
     default: workspace
+  volume_name:
+    description: Nome do Volume gerenciado no schema bronze para landing, schemas e checkpoints
+    default: fipe_files
+  api_base_url:
+    description: URL base da API FIPE v2
+    default: https://fipe.api.br/api/v2
+  fipe_secret_scope:
+    description: Nome opcional do Databricks Secret Scope com o token da API FIPE
+    default: ""
+  fipe_secret_key:
+    description: Nome opcional da chave do segredo no Secret Scope para X-Subscription-Token
+    default: ""
 
 targets:
   dev:
     default: true
     mode: development
-    workspace:
-      profile: DEFAULT
     variables:
       catalog: workspace
 
   prod:
     mode: production
     workspace:
-      profile: DEFAULT
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: workspace
