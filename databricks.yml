@@ -8,6 +8,15 @@ variables:
   catalog:
     description: Catalogo Unity Catalog usado pelas camadas Bronze, Silver e Gold
     default: workspace
+  schema_bronze:
+    description: Schema da camada Bronze (isolado por ambiente)
+    default: bronze
+  schema_silver:
+    description: Schema da camada Silver (isolado por ambiente)
+    default: silver
+  schema_gold:
+    description: Schema da camada Gold (isolado por ambiente)
+    default: gold
   volume_name:
     description: Nome do Volume gerenciado no schema bronze para landing, schemas e checkpoints
     default: fipe_files
@@ -20,6 +29,18 @@ variables:
   fipe_secret_key:
     description: Nome opcional da chave do segredo no Secret Scope para X-Subscription-Token
     default: ""
+  load_type:
+    description: Tipo de carga (regular, backfill ou especial) para auditoria e alertas
+    default: regular
+  fail_on_special_load:
+    description: Quando "true", falha o job em carga parcial, limite diario ou rescued_data para disparar alerta
+    default: "false"
+  alert_email:
+    description: E-mail de notificacao de falhas e lentidao do job (padrao usa o usuario do workspace)
+    default: ${workspace.current_user.userName}
+  duration_warning_seconds:
+    description: Limite de duracao em segundos para alerta de execucao anomala
+    default: 600
 
 targets:
   dev:
@@ -27,6 +48,10 @@ targets:
     mode: development
     variables:
       catalog: workspace
+      schema_bronze: dev_bronze
+      schema_silver: dev_silver
+      schema_gold: dev_gold
+      fail_on_special_load: "false"
 
   prod:
     mode: production
@@ -34,3 +59,7 @@ targets:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: workspace
+      schema_bronze: bronze
+      schema_silver: silver
+      schema_gold: gold
+      fail_on_special_load: "true"

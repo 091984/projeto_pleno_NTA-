@@ -2,14 +2,39 @@ resources:
   jobs:
     fipe_medallion_job:
       name: "[${bundle.target}] FIPE Medallion Pipeline"
-      description: "Pipeline Medallion FIPE (bronze -> silver -> gold) gerenciado via DABs em serverless"
+      description: "Pipeline Medallion FIPE (bronze -> silver -> gold) com isolamento dev/prod e alertas em serverless"
       performance_target: STANDARD
+      timeout_seconds: 1800
       max_concurrent_runs: 1
+      queue:
+        enabled: true
       tags:
         aidevkit_project: ai-dev-kit
+        environment: ${bundle.target}
+      health:
+        rules:
+          - metric: RUN_DURATION_SECONDS
+            op: GREATER_THAN
+            value: ${var.duration_warning_seconds}
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+        on_duration_warning_threshold_exceeded:
+          - ${var.alert_email}
+      notification_settings:
+        no_alert_for_skipped_runs: true
+        no_alert_for_canceled_runs: true
       parameters:
+        - name: environment
+          default: ${bundle.target}
         - name: catalog
           default: ${var.catalog}
+        - name: schema_bronze
+          default: ${var.schema_bronze}
+        - name: schema_silver
+          default: ${var.schema_silver}
+        - name: schema_gold
+          default: ${var.schema_gold}
         - name: volume_name
           default: ${var.volume_name}
         - name: api_base_url
@@ -18,27 +43,36 @@ resources:
           default: ${var.fipe_secret_scope}
         - name: fipe_secret_key
           default: ${var.fipe_secret_key}
+        - name: load_type
+          default: ${var.load_type}
+        - name: fail_on_special_load
+          default: ${var.fail_on_special_load}
       tasks:
         - task_key: bronze_ingest
-          description: "Ingestao API FIPE para volume landing e tabela ${var.catalog}.bronze.fipe_preco"
+          description: "Ingestao API FIPE para ${var.catalog}.${var.schema_bronze}.fipe_preco com alertas de carga especial"
+          max_retries: 1
+          min_retry_interval_millis: 60000
+          timeout_seconds: 900
           notebook_task:
             notebook_path: ../fipe_medallion/bronze/01_ingest_fipe_bronze.py
             source: WORKSPACE
 
         - task_key: silver_transform
-          description: "Limpeza, tipagem e deduplicacao para ${var.catalog}.silver.fipe_preco"
+          description: "Limpeza, tipagem, parse de mes de referencia e deduplicacao para ${var.catalog}.${var.schema_silver}.fipe_preco"
           depends_on:
             - task_key: bronze_ingest
           run_if: ALL_SUCCESS
+          timeout_seconds: 600
           notebook_task:
             notebook_path: ../fipe_medallion/silver/02_transform_fipe_silver.py
             source: WORKSPACE
 
         - task_key: gold_transform
-          description: "Consolidacao do preco mais recente para ${var.catalog}.gold.fipe_preco_atual"
+          description: "Consolidacao priorizando mes de referencia mais recente em ${var.catalog}.${var.schema_gold}.fipe_preco_atual"
           depends_on:
             - task_key: silver_transform
           run_if: ALL_SUCCESS
+          timeout_seconds: 600
           notebook_task:
             notebook_path: ../fipe_medallion/gold/03_transform_fipe_gold.py
             source: WORKSPACE

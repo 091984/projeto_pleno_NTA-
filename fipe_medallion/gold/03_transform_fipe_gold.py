@@ -23,20 +23,26 @@ def get_param(widget_name: str, env_var: str, default: str = "") -> str:
 
 
 CATALOGO = get_param("catalog", "DATABRICKS_CATALOG", "workspace")
-SILVER_TABLE = f"{CATALOGO}.silver.fipe_preco"
-GOLD_TABLE = f"{CATALOGO}.gold.fipe_preco_atual"
+SCHEMA_SILVER = get_param("schema_silver", "DATABRICKS_SCHEMA_SILVER", "silver")
+SCHEMA_GOLD = get_param("schema_gold", "DATABRICKS_SCHEMA_GOLD", "gold")
 
-spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.gold")
+SILVER_TABLE = f"{CATALOGO}.{SCHEMA_SILVER}.fipe_preco"
+GOLD_TABLE = f"{CATALOGO}.{SCHEMA_GOLD}.fipe_preco_atual"
+
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.{SCHEMA_GOLD}")
 
 # COMMAND ----------
 
+# Prioriza sempre o mes de referencia mais recente (reference_date DESC),
+# usando _ingested_at DESC apenas como desempate dentro da mesma competencia.
 gold_df = (
     spark.table(SILVER_TABLE)
     .withColumn(
         "_row_number",
         F.row_number().over(
             Window.partitionBy("code_fipe", "model_year", "fuel_acronym").orderBy(
-                F.col("_ingested_at").desc()
+                F.col("reference_date").desc_nulls_last(),
+                F.col("_ingested_at").desc(),
             )
         ),
     )
@@ -50,6 +56,7 @@ gold_df = (
         "fuel_acronym",
         "price_brl",
         "reference_month",
+        "reference_date",
         F.col("_ingested_at").alias("updated_at"),
     )
     .orderBy("brand", "model", "model_year")

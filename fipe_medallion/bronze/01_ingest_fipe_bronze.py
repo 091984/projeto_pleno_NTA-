@@ -14,6 +14,7 @@ from pyspark.sql.types import BooleanType, StringType, StructField, StructType
 
 # COMMAND ----------
 
+
 def get_param(widget_name: str, env_var: str, default: str = "") -> str:
     """Resolve parametro via widget Databricks -> variavel de ambiente -> valor padrao."""
     try:
@@ -25,11 +26,19 @@ def get_param(widget_name: str, env_var: str, default: str = "") -> str:
     return os.getenv(env_var, default) or default
 
 
+ENVIRONMENT = get_param("environment", "DATABRICKS_ENV", "prod")
 CATALOGO = get_param("catalog", "DATABRICKS_CATALOG", "workspace")
+SCHEMA_BRONZE = get_param("schema_bronze", "DATABRICKS_SCHEMA_BRONZE", "bronze")
+SCHEMA_SILVER = get_param("schema_silver", "DATABRICKS_SCHEMA_SILVER", "silver")
+SCHEMA_GOLD = get_param("schema_gold", "DATABRICKS_SCHEMA_GOLD", "gold")
 VOLUME_NAME = get_param("volume_name", "FIPE_VOLUME_NAME", "fipe_files")
 API_BASE_URL = get_param("api_base_url", "FIPE_API_BASE_URL", "https://fipe.api.br/api/v2").rstrip("/")
 FIPE_SECRET_SCOPE = get_param("fipe_secret_scope", "FIPE_SECRET_SCOPE", "")
 FIPE_SECRET_KEY = get_param("fipe_secret_key", "FIPE_SECRET_KEY", "")
+LOAD_TYPE = get_param("load_type", "FIPE_LOAD_TYPE", "regular").strip().lower()
+FAIL_ON_SPECIAL_LOAD = (
+    get_param("fail_on_special_load", "FIPE_FAIL_ON_SPECIAL_LOAD", "false").strip().lower() == "true"
+)
 
 FIPE_API_TOKEN = os.getenv("FIPE_API_TOKEN", "")
 if not FIPE_API_TOKEN and FIPE_SECRET_SCOPE and FIPE_SECRET_KEY:
@@ -38,13 +47,14 @@ if not FIPE_API_TOKEN and FIPE_SECRET_SCOPE and FIPE_SECRET_KEY:
     except Exception:
         FIPE_API_TOKEN = ""
 
-CONFIG_TABLE = f"{CATALOGO}.bronze.fipe_veiculos_config"
-BRONZE_TABLE = f"{CATALOGO}.bronze.fipe_preco"
+CONFIG_TABLE = f"{CATALOGO}.{SCHEMA_BRONZE}.fipe_veiculos_config"
+BRONZE_TABLE = f"{CATALOGO}.{SCHEMA_BRONZE}.fipe_preco"
+ALERTS_TABLE = f"{CATALOGO}.{SCHEMA_BRONZE}.fipe_alertas_carga"
 
-spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.bronze")
-spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.silver")
-spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.gold")
-spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOGO}.bronze.{VOLUME_NAME}")
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.{SCHEMA_BRONZE}")
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.{SCHEMA_SILVER}")
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CATALOGO}.{SCHEMA_GOLD}")
+spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOGO}.{SCHEMA_BRONZE}.{VOLUME_NAME}")
 
 spark.sql(f"""
 CREATE TABLE IF NOT EXISTS {CONFIG_TABLE} (
@@ -58,15 +68,73 @@ CREATE TABLE IF NOT EXISTS {CONFIG_TABLE} (
 ) USING DELTA
 """)
 
-VOLUME_PATH = f"/Volumes/{CATALOGO}/bronze/{VOLUME_NAME}"
+spark.sql(f"""
+CREATE TABLE IF NOT EXISTS {ALERTS_TABLE} (
+    event_ts TIMESTAMP,
+    environment STRING,
+    layer STRING,
+    load_type STRING,
+    severity STRING,
+    alert_code STRING,
+    message STRING,
+    details_json STRING
+) USING DELTA
+""")
+
+VOLUME_PATH = f"/Volumes/{CATALOGO}/{SCHEMA_BRONZE}/{VOLUME_NAME}"
 LANDING_PATH = f"{VOLUME_PATH}/landing"
 SCHEMA_PATH = f"{VOLUME_PATH}/schemas/bronze"
 CHECKPOINT_PATH = f"{VOLUME_PATH}/checkpoints/bronze"
 
+
+def registrar_alertas(alertas: list[tuple[str, str, str, dict]]) -> None:
+    """Persiste alertas de cargas especiais/anomalias na tabela Delta de auditoria."""
+    if not alertas:
+        return
+    schema_alerta = StructType(
+        [
+            StructField("environment", StringType(), False),
+            StructField("layer", StringType(), False),
+            StructField("load_type", StringType(), False),
+            StructField("severity", StringType(), False),
+            StructField("alert_code", StringType(), False),
+            StructField("message", StringType(), False),
+            StructField("details_json", StringType(), True),
+        ]
+    )
+    rows = [
+        (
+            ENVIRONMENT,
+            "bronze",
+            LOAD_TYPE,
+            sev,
+            code,
+            msg,
+            json.dumps(details, ensure_ascii=False),
+        )
+        for sev, code, msg, details in alertas
+    ]
+    df_alertas = (
+        spark.createDataFrame(rows, schema=schema_alerta)
+        .withColumn("event_ts", F.current_timestamp())
+        .select(
+            "event_ts",
+            "environment",
+            "layer",
+            "load_type",
+            "severity",
+            "alert_code",
+            "message",
+            "details_json",
+        )
+    )
+    df_alertas.write.format("delta").mode("append").saveAsTable(ALERTS_TABLE)
+
+
 # COMMAND ----------
 
 # Seed inicial da tabela de controle (executado apenas quando a tabela estiver vazia).
-# Para adicionar ou desativar veiculos sem editar codigo, use INSERT/UPDATE em workspace.bronze.fipe_veiculos_config.
+# Para adicionar ou desativar veiculos sem editar codigo, use INSERT/UPDATE em fipe_veiculos_config.
 VEICULOS_INICIAIS = [
     ("cars", "56", "9984", "2025-6", "Toyota Corolla Altis 1.8 16V Aut. (Hibrido)", True),
     ("cars", "21", "10754", "2027-5", "Fiat Fastback 1.0 200 Turbo Flex Aut", True),
@@ -199,6 +267,16 @@ with requests.Session() as session:
             time.sleep(REQUEST_DELAY_SECONDS)
 
 if not payloads:
+    registrar_alertas(
+        [
+            (
+                "ERROR",
+                "FALHA_TOTAL_API",
+                "Todas as consultas FIPE falharam na execucao.",
+                {"alvos_ativos": len(alvos), "erros": erros},
+            )
+        ]
+    )
     raise RuntimeError(f"Todas as consultas FIPE falharam: {json.dumps(erros, ensure_ascii=False)}")
 
 timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -229,14 +307,80 @@ bronze_query = (
 )
 bronze_query.awaitTermination()
 
+rescued_count = (
+    spark.table(BRONZE_TABLE)
+    .filter((F.col("_source_file") == batch_file) & F.col("_rescued_data").isNotNull())
+    .count()
+)
+
+alertas_execucao: list[tuple[str, str, str, dict]] = []
+alertas_criticos: list[str] = []
+
+if LOAD_TYPE != "regular":
+    alertas_execucao.append(
+        (
+            "WARNING",
+            "CARGA_ESPECIAL",
+            f"Execucao marcada como carga especial (load_type={LOAD_TYPE}).",
+            {"load_type": LOAD_TYPE, "arquivo_landing": batch_file},
+        )
+    )
+
+if erros:
+    alertas_criticos.append("CARGA_PARCIAL")
+    alertas_execucao.append(
+        (
+            "ERROR",
+            "CARGA_PARCIAL",
+            f"{len(erros)} de {len(alvos)} veiculos falharam durante a ingestao.",
+            {"falhas": len(erros), "alvos_ativos": len(alvos), "erros": erros},
+        )
+    )
+
+if limite_diario_atingido:
+    alertas_criticos.append("LIMITE_DIARIO_API")
+    alertas_execucao.append(
+        (
+            "ERROR",
+            "LIMITE_DIARIO_API",
+            "Limite diario da API FIPE atingido; carga interrompida antes do fim da lista.",
+            {"ingeridos": len(payloads), "alvos_ativos": len(alvos)},
+        )
+    )
+
+if rescued_count > 0:
+    alertas_criticos.append("RESCUED_DATA")
+    alertas_execucao.append(
+        (
+            "WARNING",
+            "RESCUED_DATA",
+            f"Auto Loader resgatou campos inesperados em {rescued_count} registros.",
+            {"rescued_count": rescued_count, "arquivo_landing": batch_file},
+        )
+    )
+
+registrar_alertas(alertas_execucao)
+
 resumo = {
+    "environment": ENVIRONMENT,
+    "bronze_table": BRONZE_TABLE,
+    "load_type": LOAD_TYPE,
     "alvos_ativos": len(alvos),
     "ingeridos_com_sucesso": len(payloads),
     "falhas": len(erros),
+    "rescued_count": rescued_count,
     "limite_diario_atingido": limite_diario_atingido,
+    "alertas_gerados": [a[1] for a in alertas_execucao],
     "arquivo_landing": batch_file,
     "erros": erros,
 }
 print(json.dumps(resumo, ensure_ascii=False, indent=2))
+
+if FAIL_ON_SPECIAL_LOAD and alertas_criticos:
+    raise RuntimeError(
+        f"Alerta critico de carga especial ({', '.join(alertas_criticos)}) em {ENVIRONMENT}. "
+        f"Detalhes registrados em {ALERTS_TABLE}."
+    )
+
 if "dbutils" in globals():
     dbutils.notebook.exit(json.dumps(resumo, ensure_ascii=False))

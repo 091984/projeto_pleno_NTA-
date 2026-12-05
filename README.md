@@ -50,20 +50,23 @@ Projeto Pleno/
 
 ### Unity Catalog (`workspace`)
 
+Os ambientes **`dev`** e **`prod`** são isolados por schemas (e opcionalmente por catálogo via `--var="catalog=..."`):
+
 ```text
 workspace (Catalog)
-├── bronze (Schema)
+├── dev_bronze / bronze (Schema)
 │   ├── Volumes
 │   │   └── fipe_files
 │   │       ├── landing/                        # Arquivos JSON / NDJSON brutos da API
 │   │       ├── schemas/bronze/                 # Schema inference do Auto Loader
 │   │       └── checkpoints/bronze/             # Checkpoints de streaming do Auto Loader
 │   ├── fipe_veiculos_config                    # Tabela Delta de controle de veículos ativos
+│   ├── fipe_alertas_carga                      # Tabela Delta de auditoria e alertas de cargas especiais
 │   └── fipe_preco                              # Tabela Delta bruta (histórico completo)
-├── silver (Schema)
-│   └── fipe_preco                              # Tabela Delta tratada e deduplicada por mês ref.
-└── gold (Schema)
-    └── fipe_preco_atual                        # Tabela Delta final com último preço por veículo
+├── dev_silver / silver (Schema)
+│   └── fipe_preco                              # Tabela Delta tratada, deduplicada e com reference_date
+└── dev_gold / gold (Schema)
+    └── fipe_preco_atual                        # Tabela Delta final priorizando mês de referência mais recente
 ```
 
 ---
@@ -107,7 +110,9 @@ Camada de dados **limpos, padronizados, tipados e deduplicados** por competênci
 - **Notebook:** `fipe_medallion/silver/02_transform_fipe_silver.py`
 - **Transformações aplicadas:**
   - Padronização de colunas para `snake_case`.
-  - Conversão de tipos: `vehicle_type` (`INT`), `model_year` (`INT`), `price_brl` (`DECIMAL(18,2)` convertendo strings no formato `R$ 168.459,00` → `168459.00`).
+  - Conversão ANSI-safe com `try_cast`: `vehicle_type` (`INT`), `model_year` (`INT`), `price_brl` (`DECIMAL(18,2)` convertendo `R$ 168.459,00` → `168459.00`).
+  - **Parse do mês de referência:** converte `reference_month` em português (ex.: `dezembro de 2026`, `março de 2026`) para **`reference_date` (`DATE`, ex.: `2026-12-01`)**.
+  - **Qualidade e alertas:** descarta registros inválidos (`code_fipe`, `model_year` ou `price_brl <= 0`) e registra alertas em `fipe_alertas_carga` caso haja descartes ou meses de referência não reconhecidos.
   - **Deduplicação:** `row_number()` particionado por `(code_fipe, model_year, fuel_acronym, reference_month)` ordenado por `_ingested_at DESC`, mantendo apenas o registro mais recente de cada mês de referência.
 - **Modo de escrita:** Delta `overwrite` com `overwriteSchema = true`.
 
@@ -122,6 +127,7 @@ Camada de dados **limpos, padronizados, tipados e deduplicados** por competênci
 | `fuel_acronym` | `STRING` | Sigla do combustível |
 | `price_brl` | `DECIMAL(18,2)` | Valor FIPE em reais |
 | `reference_month` | `STRING` | Mês de referência FIPE |
+| `reference_date` | `DATE` | Data do 1º dia do mês de referência (`YYYY-MM-01`) |
 | `_ingested_at` | `TIMESTAMP` | Timestamp da ingestão selecionada |
 | `_source_file` | `STRING` | Arquivo de origem na Landing |
 
@@ -133,8 +139,8 @@ Camada de negócio pronta para consumo analítico (BI, dashboards AI/BI e consul
 
 - **Notebook:** `fipe_medallion/gold/03_transform_fipe_gold.py`
 - **Transformações aplicadas:**
-  - Seleciona o registro mais recente por `(code_fipe, model_year, fuel_acronym)` ordenado por `_ingested_at DESC`.
-  - Remove colunas técnicas de origem (`_source_file`, `vehicle_type`), renomeia `_ingested_at` para `updated_at` e ordena por `brand`, `model`, `model_year`.
+  - **Prioridade pelo mês de referência:** `row_number()` particionado por `(code_fipe, model_year, fuel_acronym)` ordenado por **`reference_date DESC NULLS LAST, _ingested_at DESC`** — garante que backfills de meses anteriores nunca sobrescrevam um mês de referência mais recente.
+  - Remove colunas técnicas de origem (`_source_file`, `vehicle_type`), expõe `reference_date`, renomeia `_ingested_at` para `updated_at` e ordena por `brand`, `model`, `model_year`.
 - **Modo de escrita:** Delta `overwrite` com `overwriteSchema = true`.
 
 | Coluna | Tipo | Descrição |
@@ -147,6 +153,7 @@ Camada de negócio pronta para consumo analítico (BI, dashboards AI/BI e consul
 | `fuel_acronym` | `STRING` | Sigla do combustível |
 | `price_brl` | `DECIMAL(18,2)` | Preço atual em reais |
 | `reference_month` | `STRING` | Mês de referência |
+| `reference_date` | `DATE` | Data do mês de referência usada na priorização |
 | `updated_at` | `TIMESTAMP` | Data/hora da última atualização |
 
 ---
@@ -161,23 +168,30 @@ O pipeline é empacotado e implantado de forma declarativa com **Databricks Asse
 - **Inclusão de recursos:** `resources/*.yml`
 - **Variáveis parametrizadas:**
   - `catalog` (default: `workspace`) — catálogo Unity Catalog lido via `dbutils.widgets.get("catalog")` / `DATABRICKS_CATALOG`
+  - `schema_bronze`, `schema_silver`, `schema_gold` — schemas isolados por ambiente (`dev_*` em `dev`, `bronze`/`silver`/`gold` em `prod`)
   - `volume_name` (default: `fipe_files`) — nome do Volume na camada Bronze
   - `api_base_url` (default: `https://fipe.api.br/api/v2`) — URL base da API FIPE
+  - `load_type` (default: `regular`) — marcação de carga (`regular`, `backfill`, `especial`)
+  - `fail_on_special_load` (`false` em `dev`, `true` em `prod`) — falha o job e dispara e-mail em carga parcial, limite diário da API ou `_rescued_data`
+  - `alert_email` (default: `${workspace.current_user.userName}`) e `duration_warning_seconds` (default: `600`)
   - `fipe_secret_scope` / `fipe_secret_key` (opcionais) — Databricks Secret Scope/Key para `X-Subscription-Token`
 
-| Target | Modo | Perfil CLI | Caminho no Workspace | Catálogo (`var.catalog`) |
+| Target | Modo | Schemas | `fail_on_special_load` | Caminho no Workspace |
 | --- | --- | --- | --- | --- |
-| `dev` *(padrão)* | `development` | `--profile` / `DATABRICKS_CONFIG_PROFILE` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/dev` | `workspace` |
-| `prod` | `production` | `--profile` / `DATABRICKS_CONFIG_PROFILE` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod` | `workspace` |
+| `dev` *(padrão)* | `development` | `dev_bronze`, `dev_silver`, `dev_gold` | `false` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/dev` |
+| `prod` | `production` | `bronze`, `silver`, `gold` | `true` | `/Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod` |
 
 ### Definição do Job (`resources/fipe_medallion.job.yml`)
 
 - **Resource key:** `fipe_medallion_job`
 - **Nome implantado (`dev`):** `[dev ${workspace.current_user.short_name}] [dev] FIPE Medallion Pipeline`
 - **Compute:** Serverless (`performance_target: STANDARD` — adequado a pipeline ETL batch sem SLA estrito de latência)
-- **Concorrência:** `max_concurrent_runs: 1`
-- **Parâmetros de Job:** `catalog`, `volume_name`, `api_base_url`, `fipe_secret_scope`, `fipe_secret_key`
-- **Tags:** `aidevkit_project: ai-dev-kit`
+- **Concorrência & SLA:** `max_concurrent_runs: 1`, `queue.enabled: true`, `timeout_seconds: 1800`, `max_retries: 1` na Bronze
+- **Monitoramento & Alertas:**
+  - `health.rules`: alerta se duração exceder `${var.duration_warning_seconds}` (600s)
+  - `email_notifications`: `on_failure` e `on_duration_warning_threshold_exceeded` para `${var.alert_email}`
+  - **Tabela `fipe_alertas_carga`:** registra eventos `CARGA_ESPECIAL`, `CARGA_PARCIAL`, `LIMITE_DIARIO_API`, `RESCUED_DATA`, `REGISTROS_DESCARTADOS_SILVER` e `MES_REFERENCIA_INVALIDO`
+- **Tags:** `aidevkit_project: ai-dev-kit`, `environment: ${bundle.target}`
 
 | Ordem | `task_key` | Dependência (`depends_on`) | Condição (`run_if`) | Notebook (`source: WORKSPACE`) |
 | ---: | --- | --- | --- | --- |
